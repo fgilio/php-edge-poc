@@ -1,0 +1,10 @@
+name = "php-edge-poc"
+main = "dist/index.js"
+compatibility_date = "2024-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Disable wrangler's bundling - we handle it ourselves
+no_bundle = true
+
+[build]
+command = "node build.mjs"

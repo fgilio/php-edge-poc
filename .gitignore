@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+laravel-real/vendor/
+
+# Build outputs
+dist/
+.generated/
+
+# Wrangler
+.wrangler/
+.dev.vars
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+
+# Laravel
+laravel-real/storage/logs/*
+laravel-real/storage/framework/cache/*
+laravel-real/storage/framework/sessions/*
+laravel-real/storage/framework/views/*
+laravel-real/bootstrap/cache/*
+!.gitkeep
