@@ -1,10 +1,12 @@
 import { PhpBase } from 'php-wasm/PhpBase.mjs';
 import PhpBinary from './php-worker.mjs';
 import phpWasm from './php.wasm';
-import { laravelFiles, laravelDirs } from '../.generated/laravel-bundle.js';
+import { laravelFileMap, laravelDirs, fileCount } from '../.generated/laravel-bundle.js';
 
 let php = null;
-let filesLoaded = false;
+let fsInitialized = false;
+let lazyFsInstalled = false;
+let filesLoadedCount = 0;
 
 async function getPhp() {
 	if (!php) {
@@ -35,61 +37,102 @@ async function getPhp() {
 	return php;
 }
 
-async function loadLaravelFiles(phpInstance) {
-	if (filesLoaded) return;
+/**
+ * Install lazy filesystem hooks on Emscripten's FS.
+ * When PHP tries to read a file that doesn't exist, we check our map and load it.
+ */
+function installLazyFs(phpModule) {
+	if (lazyFsInstalled) return;
 
-	console.log('[php-edge] Loading Laravel files...');
+	const FS = phpModule.FS;
+	const originalOpen = FS.open.bind(FS);
+	const originalStat = FS.stat.bind(FS);
+	const originalLstat = FS.lstat.bind(FS);
+
+	// Track files being loaded to prevent recursion
+	const loadingFiles = new Set();
+
+	// Helper to ensure a file is loaded (uses low-level FS ops to avoid recursion)
+	const ensureFileLoaded = (path) => {
+		// Prevent recursion
+		if (loadingFiles.has(path)) return true;
+
+		// Check if file exists in WASM FS
+		try {
+			const info = FS.analyzePath(path);
+			if (info.exists) return true;
+		} catch (e) {
+			// File doesn't exist, check our map
+		}
+
+		// Check our lazy map
+		if (laravelFileMap.has(path)) {
+			loadingFiles.add(path);
+			try {
+				const content = laravelFileMap.get(path);
+				// Use createDataFile which is lower-level and doesn't trigger our hooks
+				const parentPath = path.substring(0, path.lastIndexOf('/')) || '/';
+				const fileName = path.substring(path.lastIndexOf('/') + 1);
+				FS.createDataFile(parentPath, fileName, content, true, true, false);
+				filesLoadedCount++;
+			} finally {
+				loadingFiles.delete(path);
+			}
+			return true;
+		}
+
+		return false;
+	};
+
+	// Patch open (used by fopen, include, require)
+	FS.open = function(path, flags, mode) {
+		ensureFileLoaded(path);
+		return originalOpen(path, flags, mode);
+	};
+
+	// Patch stat (used to check file existence)
+	FS.stat = function(path) {
+		ensureFileLoaded(path);
+		return originalStat(path);
+	};
+
+	// Patch lstat
+	FS.lstat = function(path) {
+		ensureFileLoaded(path);
+		return originalLstat(path);
+	};
+
+	lazyFsInstalled = true;
+	console.log('[php-edge] Lazy FS installed');
+}
+
+/**
+ * Initialize the filesystem structure (directories only, no file contents).
+ */
+async function initializeFs(phpInstance) {
+	if (fsInitialized) return;
+
+	const startTime = Date.now();
+	console.log('[php-edge] Initializing filesystem...');
 	const phpModule = await phpInstance.binary;
 
-	// Create required directories first
+	// Create all directories
 	for (const dir of laravelDirs) {
 		try {
 			if (!phpModule.FS.analyzePath(dir).exists) {
 				phpModule.FS.mkdir(dir);
-				console.log('[php-edge] Created dir:', dir);
 			}
 		} catch (e) {
 			// Directory might already exist
 		}
 	}
 
-	// Create directory structure from files
-	const dirs = new Set();
-	for (const file of laravelFiles) {
-		const parts = file.path.split('/').slice(0, -1);
-		let current = '';
-		for (const part of parts) {
-			if (part) {
-				current += '/' + part;
-				dirs.add(current);
-			}
-		}
-	}
+	// Install lazy loading hooks
+	installLazyFs(phpModule);
 
-	// Create directories
-	for (const dir of [...dirs].sort()) {
-		try {
-			if (!phpModule.FS.analyzePath(dir).exists) {
-				phpModule.FS.mkdir(dir);
-				console.log('[php-edge] Created dir:', dir);
-			}
-		} catch (e) {
-			// Directory might already exist
-		}
-	}
-
-	// Write files
-	for (const file of laravelFiles) {
-		try {
-			phpModule.FS.writeFile(file.path, file.content, { encoding: 'utf8' });
-			console.log('[php-edge] Wrote file:', file.path);
-		} catch (e) {
-			console.error('[php-edge] Failed to write file:', file.path, e);
-		}
-	}
-
-	filesLoaded = true;
-	console.log('[php-edge] Laravel files loaded');
+	fsInitialized = true;
+	const elapsed = Date.now() - startTime;
+	console.log(`[php-edge] FS initialized in ${elapsed}ms (${laravelDirs.length} dirs, ${fileCount} files available for lazy load)`);
 }
 
 function escapePhpString(str) {
@@ -102,7 +145,10 @@ function escapePhpString(str) {
 
 async function handleLaravelRequest(request) {
 	const phpInstance = await getPhp();
-	await loadLaravelFiles(phpInstance);
+	await initializeFs(phpInstance);
+
+	// Reset file load counter for this request
+	const filesLoadedBefore = filesLoadedCount;
 
 	const url = new URL(request.url);
 
@@ -151,6 +197,11 @@ async function handleLaravelRequest(request) {
 		await phpInstance.run(phpCode);
 	} finally {
 		phpInstance.removeEventListener('output', outputHandler);
+	}
+
+	const filesLoadedThisRequest = filesLoadedCount - filesLoadedBefore;
+	if (filesLoadedThisRequest > 0) {
+		console.log(`[php-edge] Lazy loaded ${filesLoadedThisRequest} files for this request (total: ${filesLoadedCount}/${fileCount})`);
 	}
 
 	// Parse the response

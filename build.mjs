@@ -48,25 +48,47 @@ function bundleLaravel() {
 	const files = getAllFiles(LARAVEL_DIR);
 	console.log(`Found ${files.length} PHP files`);
 
-	const output = `// Auto-generated Laravel bundle
-export const laravelFiles = [
-${files.map(f => `  { path: ${JSON.stringify(f.path)}, content: \`${escapeForJS(f.content)}\` }`).join(',\n')}
-];
+	// Collect all directories
+	const dirs = new Set([
+		'/app/storage',
+		'/app/storage/app',
+		'/app/storage/framework',
+		'/app/storage/framework/cache',
+		'/app/storage/framework/sessions',
+		'/app/storage/framework/views',
+		'/app/storage/logs',
+		'/app/bootstrap/cache',
+	]);
 
-// Required directories for Laravel
-export const laravelDirs = [
-  '/app/storage',
-  '/app/storage/app',
-  '/app/storage/framework',
-  '/app/storage/framework/cache',
-  '/app/storage/framework/sessions',
-  '/app/storage/framework/views',
-  '/app/storage/logs',
-  '/app/bootstrap/cache',
-];
+	for (const file of files) {
+		const parts = file.path.split('/').slice(0, -1);
+		let current = '';
+		for (const part of parts) {
+			if (part) {
+				current += '/' + part;
+				dirs.add(current);
+			}
+		}
+	}
+
+	const sortedDirs = [...dirs].sort();
+
+	// Export as Map for O(1) lookup during lazy loading
+	const output = `// Auto-generated Laravel bundle (lazy loading optimized)
+
+// File contents map for lazy loading
+export const laravelFileMap = new Map([
+${files.map(f => `  [${JSON.stringify(f.path)}, \`${escapeForJS(f.content)}\`]`).join(',\n')}
+]);
+
+// All directories (sorted for creation order)
+export const laravelDirs = ${JSON.stringify(sortedDirs, null, 2)};
+
+// File count for stats
+export const fileCount = ${files.length};
 `;
 	writeFileSync(OUTPUT_FILE, output);
-	console.log('Laravel bundle created');
+	console.log(`Laravel bundle created (${files.length} files, ${sortedDirs.length} dirs)`);
 }
 
 // Path to custom php-wasm build
