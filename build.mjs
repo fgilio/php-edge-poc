@@ -91,8 +91,8 @@ export const fileCount = ${files.length};
 	console.log(`Laravel bundle created (${files.length} files, ${sortedDirs.length} dirs)`);
 }
 
-// Path to custom php-wasm build
-const PHP_WASM_BUILD = '/Users/fgilio/dev/php-wasm-build/packages/php-wasm';
+// Path to embedded php-wasm (statically compiled PHP 8.4.1 WASM)
+const PHP_WASM_BUILD = join(__dirname, 'php-wasm');
 
 // Plugin to patch php-wasm for Cloudflare Workers
 const cfWorkersPlugin = {
